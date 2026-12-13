@@ -6,6 +6,8 @@ import { configuredRepos, getOctokit, splitRepo } from "./client";
 import { mapProgress, type GhJob } from "./progress";
 import { applyStepProgress } from "./stepProgress";
 import { markWaitingBehind } from "../runBlock";
+import { invalidate } from "./swr";
+import { runEndedSinceLastLook } from "./runEnd";
 import { localRuns } from "./runprogress";
 import { contentSteps, ownLabelStep, projectContentSteps } from "../runSteps";
 import { GatewayBusy } from "./gateway";
@@ -57,7 +59,8 @@ function kindOf(action: string | null, config: ProjectConfig, stageId: string): 
   if (action === "copy-live") return "copy-live";
   if (action === "content-preview" || action === "content-apply" || action === "preflight") return action;
   if (action === "deploy" || action === null) return config.stages.at(-1)?.id === stageId ? "put-live" : "update";
-  return null; // pin/unpin are instant; no run window for them
+  if (action === "pin" || action === "unpin") return action; // shown too, so the page refreshes when the pin has landed
+  return null;
 }
 
 async function jobsOf(gh: Octokit, repo: string, runId: number): Promise<GhJob[]> {
@@ -77,7 +80,7 @@ export function toActiveRun(r: RunInfo, config: ProjectConfig, repo: string, job
   if (!stage) return null;
   const kind = kindOf(r.action, config, stage.id);
   if (!kind) return null;
-  const steps = kind === "clear-cache" ? ["Clearing cache", "Making sure the site still loads"] : kind === "copy-live" ? ["Backing up staging", "Copying new posts and users from live", "Checking nothing on staging was lost"] : kind === "preflight" ? ["Checking staging matches main", "Checking live and staging match", "Checking the backup"] : kind === "content-preview" || kind === "content-apply" ? contentSteps(kind, config) : undefined;
+  const steps = kind === "clear-cache" ? ["Clearing cache", "Making sure the site still loads"] : kind === "copy-live" ? ["Backing up staging", "Copying new posts and users from live", "Checking nothing on staging was lost"] : kind === "preflight" ? ["Checking staging matches main", "Checking live and staging match", "Checking the backup"] : kind === "content-preview" || kind === "content-apply" ? contentSteps(kind, config) : kind === "pin" ? ["Checking who asked", "Pinning the stage"] : kind === "unpin" ? ["Checking who asked", "Unpinning the stage"] : undefined;
   const own = projectContentSteps(kind, config) !== null;
   const p = mapProgress(jobs ?? [], steps, own);
   const running = r.state === "running" || r.state === "queued";
@@ -146,7 +149,7 @@ async function runsForRaw(gh: Octokit, repo: string): Promise<ActiveRun[]> {
       }
       out.push(a);
     }
-    runCache.set(repo, { at: Date.now(), runs: out });
+    remember(repo, out, local);
     return out;
   }
   let recent: RunInfo[];
@@ -167,8 +170,20 @@ async function runsForRaw(gh: Octokit, repo: string): Promise<ActiveRun[]> {
     if (a) out.push(a);
   }
   markWaitingBehind(out);
-  runCache.set(repo, { at: Date.now(), runs: out });
+  remember(repo, out, recent);
   return out;
+}
+
+/**
+ * Keep the runs, and when one has ended since the last look, drop the project's cached page reads (runEnd.ts).
+ * `all`: every recent run GitHub listed, pins and other runs the run window leaves out included.
+ */
+function remember(repo: string, out: ActiveRun[], all?: RunInfo[]) {
+  runCache.set(repo, { at: Date.now(), runs: out });
+  const looked = all
+    ? all.map((r) => ({ id: String(r.id), state: r.state, finishedAt: r.state === "running" || r.state === "queued" ? null : Date.parse(r.updatedAt ?? r.startedAt) }))
+    : out;
+  if (runEndedSinceLastLook(repo, looked)) invalidate(repo);
 }
 
 /** Runs going now (or finished in the last minute) across every configured repo. */
@@ -274,7 +289,7 @@ export async function runLogLines(repo: string, runId: number, max = 300): Promi
 
 const WHAT: Record<RunKind, string> = {
   update: "update", "put-live": "put live", undo: "undo", "clear-cache": "cache clear", snapshot: "backup",
-  "copy-live": "copy live", "content-preview": "preview", "content-apply": "apply", preflight: "go-live check",
+  "copy-live": "copy live", "content-preview": "preview", "content-apply": "apply", preflight: "go-live check", pin: "pin", unpin: "unpin",
 };
 
 const failureMemo = new Map<number, RunFailure>();
