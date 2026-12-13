@@ -43,6 +43,10 @@ Safety on rails, so your team can go fast.
 - **Runners on demand.** Single-use runners start only when a job is waiting, with the project's SSH settings.
 - **Every deploy in History**, including ones made outside the dashboard.
 - **A calmer Overview.** Fewer banners; heads-ups that need no answer fold away.
+- **A new look: charcoal and gold.** In light and dark. Warnings are rust, so they never look like the gold brand.
+- **A card for every stage you press.** Projects with more than three stages get a card and an update button for each one in between.
+
+All changes are in the [changelog](CHANGELOG.md).
 
 ## New in 0.6
 
